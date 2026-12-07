@@ -35,6 +35,7 @@ end
 ---@param bufnr number
 ---@param config ibl.config.full
 ---@return TSNode?
+---@return boolean? language_excluded
 M.get = function(bufnr, config)
     local lang_tree_ok, lang_tree = pcall(vim.treesitter.get_parser, bufnr)
     if not lang_tree_ok or not lang_tree then
@@ -69,7 +70,7 @@ M.get = function(bufnr, config)
 
     lang_tree = M.language_for_range(lang_tree, range, config)
     if not lang_tree then
-        return nil
+        return nil, true
     end
 
     local lang = lang_tree:lang()

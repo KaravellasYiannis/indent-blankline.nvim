@@ -354,7 +354,7 @@ M.has_end = function(line)
 end
 
 ---@param bufnr number
----@return number, number, number, number
+---@return number, number, number, number, number?
 M.get_offset = function(bufnr)
     local win
     local win_view
@@ -380,7 +380,7 @@ M.get_offset = function(bufnr)
         win_end = win_view.lnum + win_height
     end
 
-    return win_view.leftcol or 0, win_view.topline or 0, win_end, win_height
+    return win_view.leftcol or 0, win_view.topline or 0, win_end, win_height, win_view.lnum
 end
 
 ---@param bufnr number

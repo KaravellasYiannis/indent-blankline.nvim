@@ -435,6 +435,17 @@ config.scope                                                *ibl.config.scope*
 
                            Default: `true` ~
 
+                                                    *ibl.config.scope.fallback*
+   • {fallback}            (boolean)
+                           When no Tree-sitter scope is found, highlights the
+                           innermost visible indent guide on the cursor line
+                           within its indent block. Uses the scope highlight
+                           and character without underlining the boundaries.
+                           Requires |ibl.config.scope.enabled| and respects
+                           scope language exclusions and SCOPE_ACTIVE hooks.
+
+                           Default: `false` ~
+
                                                        *ibl.config.scope.char*
    • {char}                (string|string[])
                            Character, or list of characters, that get used to

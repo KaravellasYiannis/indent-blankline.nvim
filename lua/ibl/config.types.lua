@@ -56,6 +56,8 @@
 ---@class ibl.config.scope
 --- Enables or disables scope
 ---@field enabled boolean?
+--- Highlights the current indent guide when no Tree-sitter scope is found
+---@field fallback boolean?
 --- Character, or list of characters, that get used to display the scope indentation guide
 ---
 --- Each character has to have a display width of 0 or 1
@@ -174,6 +176,8 @@
 ---@class ibl.config.full.scope: ibl.config.scope
 --- Enables or disables scope
 ---@field enabled boolean
+--- Highlights the current indent guide when no Tree-sitter scope is found
+---@field fallback boolean
 --- Character, or list of characters, that get used to display the scope indentation guide
 ---
 --- Each character has to have a display width of 0 or 1

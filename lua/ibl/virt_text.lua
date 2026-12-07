@@ -44,6 +44,24 @@ M.get_char_map = function(config, listchars, whitespace_only, blankline)
     }
 end
 
+---@param char_map ibl.char_map
+---@param whitespace_tbl ibl.indent.whitespace[]
+---@return number? column
+---@return number? index
+M.get_last_indent = function(char_map, whitespace_tbl)
+    local column, index
+    local indent_index = 0
+    for i, ws in ipairs(whitespace_tbl) do
+        if indent.is_indent(ws) then
+            indent_index = indent_index + 1
+            if vim.fn.strwidth(get_char(char_map[ws], indent_index)) > 0 then
+                column, index = i, indent_index
+            end
+        end
+    end
+    return column, index
+end
+
 ---@param bufnr number
 ---@param row number?
 M.clear_buffer = function(bufnr, row)

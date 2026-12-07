@@ -193,7 +193,7 @@ M.refresh = function(bufnr)
         end
     end
 
-    local left_offset, top_offset, win_end, win_height = utils.get_offset(bufnr)
+    local left_offset, top_offset, win_end, win_height, cursor_row = utils.get_offset(bufnr)
     if top_offset > win_end then
         return
     end
@@ -210,10 +210,10 @@ M.refresh = function(bufnr)
         end
     end
 
-    local scope
+    local scope, scope_language_excluded
     local scope_start_line, scope_end_line
     if not scope_disabled and config.scope.enabled then
-        scope = scp.get(bufnr, config)
+        scope, scope_language_excluded = scp.get(bufnr, config)
         if scope and scope:start() >= 0 then
             local scope_start = scope:start()
             local scope_end = scope:end_()
@@ -224,6 +224,13 @@ M.refresh = function(bufnr)
 
     local range = math.min(win_end + config.viewport_buffer.min, vim.api.nvim_buf_line_count(bufnr))
     local lines = vim.api.nvim_buf_get_lines(bufnr, offset, range, false)
+    local fallback_enabled = config.scope.enabled
+        and config.scope.fallback
+        and not scope_disabled
+        and not scope_language_excluded
+        and not scope
+    local pending = fallback_enabled and cursor_row and cursor_row > offset and cursor_row <= offset + #lines and {}
+    local fallback_col, fallback_index
 
     ---@type ibl.indent_options
     local indent_opts = {
@@ -333,6 +340,98 @@ M.refresh = function(bufnr)
     -- Repeat indent virtual text on wrapped lines when 'breakindent' is set.
     local repeat_indent = utils.has_repeat_indent(bufnr, config)
 
+    ---@param row number
+    ---@param whitespace string
+    ---@param whitespace_tbl ibl.indent.whitespace[]
+    ---@param active_col number?
+    local function render_line(row, whitespace, whitespace_tbl, active_col)
+        local line = lines[row - offset]
+        local scope_start = row == scope_row_start
+        local scope_end = row == scope_row_end
+        local scope_active = row >= scope_row_start and row <= scope_row_end
+        local blankline = #line == 0
+        local char_map = vt.get_char_map(config, listchars, not blankline and line == whitespace, blankline)
+        if active_col and indent.is_indent(whitespace_tbl[active_col]) then
+            scope_active = true
+        else
+            active_col = nil
+        end
+        local virt_text, scope_hl = vt.get(
+            config,
+            char_map,
+            whitespace_tbl,
+            scope_active,
+            active_col and fallback_index or scope_index,
+            scope_start,
+            scope_end,
+            active_col and active_col - 1 or scope_col_start_single
+        )
+
+        vt.clear_buffer(bufnr, row)
+
+        -- Show exact scope
+        local scope_col_start_draw = #whitespace
+        local scope_show_end_cond = #whitespace_tbl > scope_col_start_single
+
+        if config.scope.show_exact_scope then
+            scope_col_start_draw = exact_scope_col_start - 1
+            scope_show_end_cond = #whitespace_tbl >= scope_col_start_single
+        end
+
+        -- Scope start
+        if config.scope.show_start and scope_start then
+            vim.api.nvim_buf_set_extmark(bufnr, namespace, row - 1, scope_col_start_draw, {
+                end_col = #line,
+                hl_group = scope_hl.underline,
+                priority = config.scope.priority,
+                strict = false,
+            })
+            inlay_hints.set(bufnr, row - 1, #whitespace, scope_hl.underline, scope_hl.underline)
+        end
+
+        -- Scope end
+        if config.scope.show_end and scope_end and scope_show_end_cond then
+            vim.api.nvim_buf_set_extmark(bufnr, namespace, row - 1, scope_col_start, {
+                end_col = scope_col_end,
+                hl_group = scope_hl.underline,
+                priority = config.scope.priority,
+                strict = false,
+            })
+            inlay_hints.set(bufnr, row - 1, #whitespace, scope_hl.underline, scope_hl.underline)
+        end
+
+        for _, fn in
+            pairs(hooks.get(bufnr, hooks.type.VIRTUAL_TEXT) --[=[@as ibl.hooks.cb.virtual_text[]]=])
+        do
+            virt_text = fn(buffer_state.tick, bufnr, row - 1, virt_text)
+        end
+
+        -- Everything above works with buffer columns, only the drawn virtual text is cut off.
+        virt_text = utils.fix_horizontal_scroll(virt_text, left_offset)
+
+        if #virt_text > 0 then
+            vim.api.nvim_buf_set_extmark(bufnr, namespace, row - 1, 0, {
+                virt_text = virt_text,
+                virt_text_pos = "overlay",
+                virt_text_repeat_linebreak = repeat_indent or nil,
+                hl_mode = "combine",
+                priority = config.indent.priority,
+                strict = false,
+            })
+        end
+    end
+
+    ---@param rows { row: number, whitespace: string, whitespace_tbl: ibl.indent.whitespace[], width: number }[]
+    local function render_pending(rows)
+        local first_active = #rows + 1
+        while fallback_col and first_active > 1 and rows[first_active - 1].width >= fallback_col do
+            first_active = first_active - 1
+        end
+        for i, data in ipairs(rows) do
+            render_line(data.row, data.whitespace, data.whitespace_tbl, i >= first_active and fallback_col or nil)
+        end
+    end
+
     for i, line in ipairs(lines) do
         local row = i + offset
         if line_skipped[i] then
@@ -432,6 +531,8 @@ M.refresh = function(bufnr)
             end
         end
 
+        -- A hook can hide a guide without ending its indent block.
+        local width = #whitespace_tbl
         for _, fn in
             pairs(hooks.get(bufnr, hooks.type.WHITESPACE) --[=[@as ibl.hooks.cb.whitespace[]]=])
         do
@@ -440,79 +541,32 @@ M.refresh = function(bufnr)
 
         last_whitespace_tbl = whitespace_tbl
 
-        -- #### make virtual text ####
-        local scope_start = row == scope_row_start
-        local scope_end = row == scope_row_end
-
-        local char_map = vt.get_char_map(config, listchars, whitespace_only, blankline)
-        local virt_text, scope_hl = vt.get(
-            config,
-            char_map,
-            whitespace_tbl,
-            scope_active,
-            scope_index,
-            scope_start,
-            scope_end,
-            scope_col_start_single
-        )
-
-        -- #### set virtual text ####
-        vt.clear_buffer(bufnr, row)
-
-        -- Show exact scope
-        local scope_col_start_draw = #whitespace
-        local scope_show_end_cond = #whitespace_tbl > scope_col_start_single
-
-        if config.scope.show_exact_scope then
-            scope_col_start_draw = exact_scope_col_start - 1
-            scope_show_end_cond = #whitespace_tbl >= scope_col_start_single
+        -- Wait for the cursor's guides before drawing the rows above it.
+        if pending and cursor_row then
+            if row < cursor_row then
+                pending[#pending + 1] = {
+                    row = row,
+                    whitespace = whitespace,
+                    whitespace_tbl = vim.list_slice(whitespace_tbl),
+                    width = width,
+                }
+                goto continue
+            end
+            if row == cursor_row then
+                local char_map = vt.get_char_map(config, listchars, whitespace_only, blankline)
+                fallback_col, fallback_index = vt.get_last_indent(char_map, whitespace_tbl)
+            end
+            render_pending(pending)
+            pending = nil
+        elseif fallback_col and width < fallback_col then
+            fallback_col = nil
         end
-
-        -- Scope start
-        if config.scope.show_start and scope_start then
-            vim.api.nvim_buf_set_extmark(bufnr, namespace, row - 1, scope_col_start_draw, {
-                end_col = #line,
-                hl_group = scope_hl.underline,
-                priority = config.scope.priority,
-                strict = false,
-            })
-            inlay_hints.set(bufnr, row - 1, #whitespace, scope_hl.underline, scope_hl.underline)
-        end
-
-        -- Scope end
-        if config.scope.show_end and scope_end and scope_show_end_cond then
-            vim.api.nvim_buf_set_extmark(bufnr, namespace, row - 1, scope_col_start, {
-                end_col = scope_col_end,
-                hl_group = scope_hl.underline,
-                priority = config.scope.priority,
-                strict = false,
-            })
-            inlay_hints.set(bufnr, row - 1, #whitespace, scope_hl.underline, scope_hl.underline)
-        end
-
-        for _, fn in
-            pairs(hooks.get(bufnr, hooks.type.VIRTUAL_TEXT) --[=[@as ibl.hooks.cb.virtual_text[]]=])
-        do
-            virt_text = fn(buffer_state.tick, bufnr, row - 1, virt_text)
-        end
-
-        -- Fix horizontal scroll
-        -- Everything above works with buffer columns, only the drawn virtual text is cut off
-        virt_text = utils.fix_horizontal_scroll(virt_text, left_offset)
-
-        -- Indent
-        if #virt_text > 0 then
-            vim.api.nvim_buf_set_extmark(bufnr, namespace, row - 1, 0, {
-                virt_text = virt_text,
-                virt_text_pos = "overlay",
-                virt_text_repeat_linebreak = repeat_indent or nil,
-                hl_mode = "combine",
-                priority = config.indent.priority,
-                strict = false,
-            })
-        end
+        render_line(row, whitespace, whitespace_tbl, fallback_col)
 
         ::continue::
+    end
+    if pending then
+        render_pending(pending)
     end
 end
 

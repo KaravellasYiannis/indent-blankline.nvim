@@ -140,6 +140,99 @@ describe("refresh", function()
     end)
 end)
 
+describe("scope fallback", function()
+    local hooks = require "ibl.hooks"
+    local namespace = vim.api.nvim_create_namespace "indent_blankline"
+    local bufnr
+
+    local function refresh_at(row)
+        vim.api.nvim_win_set_cursor(0, { row, 0 })
+        ibl.refresh(bufnr)
+    end
+
+    local function highlighted_guides()
+        local guides = {}
+        for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, namespace, 0, -1, { details = true })) do
+            for col, chunk in ipairs(mark[4].virt_text or {}) do
+                if chunk[1] == "!" then
+                    guides[#guides + 1] = { mark[2] + 1, col }
+                end
+            end
+        end
+        return guides
+    end
+
+    before_each(function()
+        bufnr = vim.api.nvim_create_buf(false, false)
+        vim.api.nvim_set_current_buf(bufnr)
+        vim.bo[bufnr].filetype = "text"
+        vim.bo[bufnr].tabstop = 4
+        vim.wo.list = false
+        ibl.setup {
+            indent = { smart_indent_cap = false },
+            scope = { fallback = true, char = "!" },
+        }
+        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {
+            "root",
+            "\tparent",
+            "\t\t\tfirst",
+            "",
+            "\t\t\tcursor",
+            "\t\t\tlast",
+            "\tseparator",
+            "\t\t\tother block",
+        })
+    end)
+
+    after_each(function()
+        hooks.clear_all()
+        vim.api.nvim_buf_delete(bufnr, { force = true })
+    end)
+
+    it("highlights only the current tab-indented block, across blank lines", function()
+        refresh_at(5)
+        assert.are.same({ { 3, 9 }, { 4, 9 }, { 5, 9 }, { 6, 9 } }, highlighted_guides())
+        refresh_at(8)
+        assert.are.same({ { 8, 9 } }, highlighted_guides())
+    end)
+
+    it("uses the innermost guide that smart_indent_cap actually draws", function()
+        vim.bo[bufnr].shiftwidth = 4
+        ibl.setup_buffer(bufnr, { indent = { smart_indent_cap = true } })
+        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "root", "    parent", "            aligned" })
+        refresh_at(3)
+        assert.are.same({ { 3, 5 } }, highlighted_guides())
+    end)
+
+    it("respects scope settings and scope hooks", function()
+        ibl.setup_buffer(bufnr, { scope = { fallback = false } })
+        refresh_at(5)
+        assert.are.same({}, highlighted_guides())
+
+        ibl.setup_buffer(bufnr, { scope = { enabled = false } })
+        refresh_at(5)
+        assert.are.same({}, highlighted_guides())
+
+        ibl.setup_buffer(bufnr, {})
+        hooks.register(hooks.type.SCOPE_ACTIVE, function()
+            return false
+        end)
+        refresh_at(5)
+        assert.are.same({}, highlighted_guides())
+    end)
+
+    it("prefers Tree-sitter scope and respects language exclusions", function()
+        vim.bo[bufnr].filetype = "lua"
+        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "if true then", "\t\tprint(1)", "end" })
+        refresh_at(2)
+        assert.are.same({ { 2, 1 } }, highlighted_guides())
+
+        ibl.setup_buffer(bufnr, { scope = { exclude = { language = { "lua" } } } })
+        refresh_at(2)
+        assert.are.same({}, highlighted_guides())
+    end)
+end)
+
 describe("refresh with horizontal scroll", function()
     local hooks = require "ibl.hooks"
     local namespace = vim.api.nvim_create_namespace "indent_blankline"
